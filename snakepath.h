@@ -3968,7 +3968,8 @@ SpWalkEntry *sp_walk_next(SpWalkIter *it) {
             it->priv_.pending = true;
 
             /* A name the caller put in dirnames is followed, as os.walk follows it; one the listing found isn't */
-            bool listed = bsearch(&name, level->listed, level->listed_count, sizeof(char *), sp_priv_walk_name_cmp);
+            bool listed = bsearch(&name, level->listed, level->listed_count, sizeof(char *), sp_priv_walk_name_cmp) !=
+                          SP_PRIV_NULL;
             it->priv_.nofollow = !it->priv_.options.follow_symlinks && listed;
             continue;
         }
