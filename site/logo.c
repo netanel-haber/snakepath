@@ -40,7 +40,7 @@ char logo_out[LOGO_MAX_ROWS * (LOGO_MAX_COLS + 1)]; /* the rows joined by '\n' *
 
 /* The floor: solid to the horizon, lines across it on these rows, and between them lines fanning out from a
  * vanishing point above the top, half a step either side of it, so that none stands upright (one line through it
- * read as a column) and the floor is patterned right up to the snake, which reads by its dark against it */
+ * read as a column) and the floor is patterned right up to the snake, which shows dark against it */
 #define LOGO_HORIZON 11
 static const unsigned char logo_floor_lines[] = {15, 19, 24, 30, 36, 43, 50};
 #define LOGO_VANISH_COL 61.5
@@ -182,7 +182,7 @@ static double logo_drawn(int side, double r) {
 #define LOGO_BEND 6.0      /* columns a knee reaches from the line between the tail's end and the neck, by the neck */
 #define LOGO_BEND_TAIL 4.0 /* and by the tail, which is further off */
 
-/* How many half waves the body bends in: 3 knees at the default, from 1 with no waves to 7 with the most, the
+/* How many half waves the body bends in: 3 knees at the default, from 1 with no waves to 5 with the most, the
  * first to the right below the neck */
 static double logo_knees(void) { return 1 + 2 * logo_set.waves; }
 
@@ -196,7 +196,7 @@ static double logo_nod(double p) {
 /* The middle of the snake at the model's row (held between the tail's end and the chin) at phase p, as a snake
  * crawls: its knees run along the body from the neck toward the tail, so that half a sway on it is its mirror image.
  * The sway knob takes it from still (0) through all the way into the mirror image (the default) to a wider swing, the
- * waves knob from one bend to seven, each the less deep the more there are so that the body never lies flat. The turn
+ * waves knob from one bend to five, each the less deep the more there are so that the body never lies flat. The turn
  * eases in below the neck, so the head stays in the middle, and the knees move less toward the tail's end, which is
  * far off: moved as far as near ones, it lay flat */
 static double logo_middle(double row, double p) {
@@ -442,7 +442,7 @@ static void logo_draw_rattle(double p) {
     }
 }
 
-/* Fills logo_out for the time t in milliseconds; returns 1 if it changed */
+/* Whether row y's column x is inside the frame and a 'c' */
 static int logo_lit(int y, int x) {
     return y >= 0 && y < logo_height && x >= 0 && x < logo_cols && logo_rows[y][x] == 'c';
 }
@@ -465,6 +465,7 @@ static char logo_shown(int y, int x) {
     return logo_rows[y][x];
 }
 
+/* Fills logo_out for the time t in milliseconds; returns 1 if it changed */
 int logo_frame(double t) {
     static double p = LOGO_START; /* the phase, carried on at the current speed: a change of speed goes on from here */
     static double last_t;         /* the time of the frame before */

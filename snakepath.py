@@ -885,7 +885,7 @@ def stack_usage(header: pathlib.Path, path_max: int) -> dict[str, int] | None:
 
 
 def check_frames(header_path: pathlib.Path) -> int:
-    """Two bounds on every public function's call chain, and the leads behind them: at most FRAME_LIMIT snakepath
+    """Two bounds on every public function's call chain: at most FRAME_LIMIT snakepath
     frames deep (indirection has a price of its own), and at most STACK_BUDGETS bytes of their frames (the real stack
     risk, on Windows' 1 MB default in particular). Every function the preprocessed library defines is a frame; a
     fluent method is one more on top; a function calling itself is exempt (its depth depends on the input)."""

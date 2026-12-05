@@ -1,12 +1,12 @@
 // toy.js - <snakepath-toy>, the snakepath logo as a toy: logo.c, as logo.wasm in a worker, draws the snake on a
 // canvas off the page's thread, at any resolution in the same box. With the controls attribute, five knobs and an
-// export float over it, small and translucent. What is
+// export button float over it, small and translucent. What is
 // inside the element (say, snakepath.png at rest) shows until the toy draws, and stays without a worker, an
 // OffscreenCanvas or WebAssembly, or for readers who prefer reduced motion. snakepath.dev uses it, and so does
 // toy.html, which other pages embed.
 
 // The knobs, in the order of logo.c's LogoSettings: name, and the values at the left end, in the middle (where each
-// starts) and at the right end, the two ends as far from the middle on either side.
+// starts) and at the right end, the two ends equally far from the middle.
 const KNOBS = [
   ['speed', 0.03, 0.3, 0.57],
   ['sway', 0, 1.12, 2.24],
@@ -120,7 +120,7 @@ class SnakepathToy extends HTMLElement {
     root.innerHTML = `<style>${STYLE}</style><div class="logo"><slot></slot><canvas aria-hidden="true"></canvas>` +
       (this.hasAttribute('controls') ? `<div class="knobs">${knobs.join('')}<div class="actions">` +
         '<button type="button" class="reset">reset</button>' +
-        '<button type="button" class="export" title="Copies a command that compiles this sway in C, with snakepath, ' +
+        '<button type="button" class="export" title="Copies a command that compiles this snake in C, with snakepath, ' +
         'and runs it">export</button></div></div>' : '') +
       '</div>';
 

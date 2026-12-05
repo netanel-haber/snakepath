@@ -195,7 +195,7 @@ static int trim_piece(TrimState *t, size_t end, int named) {
 }
 
 /* A directive at file scope: the piece it ends, with what came before it (its comment). A #define is a definition, and
- * a block left out a piece nothing names. */
+ * a dropped block a piece nothing names. */
 static int trim_directive_piece(TrimState *t, const TrimContext *ctx, size_t i, size_t *end) {
     size_t define = trim_directive(t->s, t->len, i, "define");
 
