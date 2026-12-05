@@ -130,7 +130,7 @@ typedef struct {
 } SpCopyOptions;
 
 typedef struct {
-    bool parents; /* make missing parents, with parent_mode (0 is a mode; pathlib's is SP_MODE_DIR) */
+    bool parents; /* make missing parents, with parent_mode (0 means mode 0; pathlib uses SP_MODE_DIR) */
     bool exist_ok;
     unsigned int parent_mode;
 } SpMkdirOptions;
@@ -228,9 +228,10 @@ typedef struct {
     size_t current_len;
 } SpParentsIter;
 
-/* Path.info (pathlib.types.PathInfo): what stat and lstat said of a path, each asked at most once. Zero knows nothing
- * yet; an entry of a listing starts with what the listing said (SpIterdirIter.info), as os.scandir's DirEntry does.
- * Like CPython's, the answers are a snapshot that is never refreshed: sp_is and sp_stat ask the file system again */
+/* Path.info (pathlib.types.PathInfo): what stat and lstat said of a path, each asked at most once. A zeroed one has no
+ * answers yet; an entry of a listing starts with what the listing said (SpIterdirIter.info), as os.scandir's DirEntry
+ * does. Like CPython's, the answers are a snapshot that is never refreshed: sp_is and sp_stat ask the file system
+ * again */
 typedef struct {
     struct {
         unsigned int lstat; /* 0 unknown, 1 missing, else 2 | the mode's file type bits */
@@ -377,8 +378,8 @@ SP_NODISCARD static inline bool sp_path_ne(const SpPath *a, const SpPath *b) {
 SP_NODISCARD unsigned long sp_path_hash(const SpPath *p);
 /* match and full_match; the pattern must have a part (pathlib raises for an empty one) */
 SP_NODISCARD bool sp_match(const SpPath *p, const char *pattern, SpMatchOptions options);
-/* exists and the is_* predicates: follow_symlinks matters for SP_ANY, SP_FILE and SP_DIR (pathlib follows for the
- * devices, fifos and sockets, never for SP_SYMLINK and SP_JUNCTION; SP_MOUNT looks at the path itself) */
+/* exists and the is_* predicates. follow_symlinks is ignored for SP_SYMLINK, SP_JUNCTION and SP_MOUNT, which look at
+ * the path itself; for the devices, fifos and sockets pass true, as pathlib always follows */
 SP_NODISCARD bool sp_is(const SpPath *p, SpFileType type, bool follow_symlinks);
 /* Path.info's exists (SP_ANY), is_dir, is_file and is_symlink, and the other types a mode tells (not SP_MOUNT or
  * SP_JUNCTION), from what info knows or asks once */
@@ -1033,7 +1034,7 @@ static SpPath sp_priv_error_path(SpFlavor flavor, SpError error) {
     return p;
 }
 
-/* p made the empty path carrying error, in place: assigning sp_priv_error_path's result copies all SP_PATH_MAX bytes,
+/* Makes p the empty path carrying error, in place: assigning sp_priv_error_path's result copies all SP_PATH_MAX bytes,
  * which a function returning one named result would pay on every error (as sp_readlink does per non-link part) */
 static void sp_priv_set_error(SpPath *p, SpError error) {
     p->buf[0] = '\0';
@@ -1062,7 +1063,7 @@ static void sp_priv_append(SpPath *r, const char *s, size_t len, bool separated)
     r->buf[r->len] = '\0';
 }
 
-/* p made the text s[0..len) as it is, before normalizing, in place: a function that returned the path would copy its
+/* Makes p the text s[0..len) as it is, before normalizing, in place: a function that returned the path would copy its
  * SP_PATH_MAX bytes out under gcc, which elides no result whose address is taken */
 static void sp_priv_path_raw(SpPath *p, const char *s, size_t len, SpFlavor flavor) {
     p->flavor = flavor;
@@ -1074,7 +1075,7 @@ static void sp_priv_path_raw(SpPath *p, const char *s, size_t len, SpFlavor flav
     }
 }
 
-/* r made p cut to its first len bytes, at or past its anchor, so the anchor stays right; r may be p. Only the text is
+/* r = p cut to its first len bytes, at or past its anchor, so the anchor stays right; r may be p. Only the text is
  * copied (all of p would move SP_PATH_MAX), into the caller's path: gcc copies a returned path out of its local */
 static void sp_priv_prefix(SpPath *r, const SpPath *p, size_t len) {
     if (r != p)
@@ -2269,7 +2270,7 @@ SpPath sp_readlink(const SpPath *p) {
 
 #ifdef SP_WINDOWS
 /* ntpath.normpath's ".." on a normalized path, given its anchor and drive lengths: it takes the part before it away, or
- * goes right after a root */
+ * is dropped right after a root */
 static void sp_priv_collapse_dots(SpPath *p, size_t anchor, size_t drive) {
     bool rooted = anchor > drive;
     size_t j = anchor < p->len ? anchor : p->len;
@@ -2735,7 +2736,7 @@ static SpError sp_priv_remove_impl(const SpPath *p, bool is_dir) {
 
 /* os.chmod(). On Windows the owner's write bit clears or sets the read-only attribute: of the file a link leads to
  * (its final path) when following, of the link itself otherwise. Not following a symlink elsewhere needs fchmodat's
- * AT_SYMLINK_NOFOLLOW; where the headers don't show it, only a path that isn't a symlink can do without following. */
+ * AT_SYMLINK_NOFOLLOW; where the headers don't show it, a symlink gets SP_ERR_UNSUPPORTED. */
 SpError sp_chmod(const SpPath *p, unsigned int mode, bool follow_symlinks) {
     SpPrivNative native;
     SpError err = sp_priv_native(p, &native);
@@ -3169,7 +3170,7 @@ static SpError sp_priv_copy_stream(SpPrivFile in, SpPrivFile out) {
 #endif
 
 /* CPython's Path._copy_from: recursively copy src to dst (extended in place for children, then restored). A child
- * directory is listed through its parent's handle (at), and not through a link it didn't stat as one */
+ * directory is listed through its parent's handle (at), and never through a link unless follow_symlinks */
 static SpError sp_priv_copy_tree(const SpPath *src, const SpPrivDirAt *at, SpPath *dst, bool follow_symlinks,
                                  bool preserve_metadata) {
     SpPrivNative from;

@@ -13,11 +13,12 @@ C99 STB-style header-only port of Python's pathlib. No malloc, POSIX + Windows. 
   `SP_ERR_LIMIT`).
 - Options are structs named after pathlib's keywords; zero is pathlib's default.
 - A function returning an `SpPath` returns one named result, so it isn't copied (clang's `-Wnrvo` checks this).
-- At most 6 snakepath frames below a public function, and the stack budgets in `snakepath.py`. Never pass these
+- A public function's call chain has at most 6 snakepath frames, counting its own, and fits the stack budgets in
+  `snakepath.py`. Never pass these
   checks by hiding a call behind a wrapper or a macro.
 - Macros are for constants and platform hacks, never for sharing code.
 - No backward compatibility to keep: judge changes on correctness, simplicity and CPython fidelity.
-- Speed is general: judge a change on a benchmark of every function family, never one program.
+- Judge a speed change on a benchmark of every function family, never on one program.
 
 ## Layout
 
@@ -35,7 +36,7 @@ cc -x c -o nob nob.h && ./nob   # everything: builds, tests, Python checks, layo
 ./nob format                    # apply the layout
 ./nob python                    # the bindings and CPython's pathlib tests
 ./nob diff [ref]                # pure path logic against another ref, for rewrites of parsing, joining or matching
-./nob snake                     # site/snake.c, the site's export
+./nob snake                     # site/snake.c, for the site's export button
 ./nob clean                     # before comparing against a clean main
 ```
 
@@ -45,7 +46,7 @@ does on macOS, FreeBSD and OpenBSD. CI (Linux, macOS, Windows, and FreeBSD in a 
 ## Git
 
 - Feature branches and PRs; never push to `main`.
-- Close a gap a change exposes in the same change; never skip or expect-fail a test to get CI green.
+- If a change exposes a gap, close it in the same change; never skip or expect-fail a test to get CI green.
 - `api_demo.c` and its copy in `README.md` must match.
 
 ## The site

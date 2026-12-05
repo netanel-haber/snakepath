@@ -84,7 +84,7 @@ jobs:
         env:
           SNAKEPATH_SANITIZE: "1"
 
-  # FreeBSD in a VM on the Linux runner, its base clang building everything, as a user that permissions bind
+  # FreeBSD in a VM on the Linux runner, its base clang building everything, as a non-root user
   build-freebsd:
     runs-on: ubuntu-latest
     timeout-minutes: 30

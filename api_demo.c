@@ -9,7 +9,7 @@
 
 static void section(const char *s) { printf("\n--- %s ---\n\n", s); }
 
-/* Actions return an SpError, which the compiler won't let you ignore */
+/* Actions return an SpError, and the compiler warns if you ignore it */
 static void check(const char *what, SpError err) { printf("  %-9s %s\n", what, sp_error_str(err)); }
 
 int main(void) {
@@ -153,13 +153,14 @@ int main(void) {
     printf("  walk_up:        %s\n", sp_str(&tmp));
 
     /* .match https://docs.python.org/3/library/pathlib.html#pathlib.PurePath.match
-     * A function with several options takes a struct of them: zero-initialized options are pathlib's defaults */
+     * A function with several options takes a struct of them: zero is pathlib's default unless
+     * snakepath.h says otherwise */
     SpMatchOptions no_options = {0};
     printf("  match *.gz:     %d\n", sp_match(&p, "*.gz", no_options));
     printf("  (fluent)        %d\n", SPF_PATH(p)->match("*.gz", no_options));
 
     /* .full_match https://docs.python.org/3/library/pathlib.html#pathlib.PurePath.full_match
-     * SP_CASE_DEFAULT is the flavor's: insensitive for Windows paths */
+     * SP_CASE_DEFAULT follows the flavor: insensitive for Windows paths */
     printf("  full_match:     %d\n",
            sp_match(&p, "/**/*.GZ", (SpMatchOptions){.full = true, .case_sensitive = SP_CASE_INSENSITIVE}));
     printf("  (fluent)        %d\n", SPF_PATH(p)->match("/**/*.gz", (SpMatchOptions){.full = true}));
@@ -245,7 +246,7 @@ int main(void) {
     printf("  (fluent)    %d\n", SPF_PATH(cwd)->is(SP_ANY, true));
 
     /* .is_dir https://docs.python.org/3/library/pathlib.html#pathlib.Path.is_dir
-     * exists, is_dir and is_file take follow_symlinks */
+     * in pathlib, only exists, is_dir and is_file take follow_symlinks */
     printf("  is_dir:     %d\n", sp_is(&cwd, SP_DIR, true));
 
     /* .is_file https://docs.python.org/3/library/pathlib.html#pathlib.Path.is_file */
@@ -286,14 +287,14 @@ int main(void) {
 
     /* .rename https://docs.python.org/3/library/pathlib.html#pathlib.Path.rename */
     SpPath renamed = sp_join_one(&tmpdir, "renamed.txt");
-    check("rename:", sp_rename(&tmpfile, &renamed, false).error); /* replace: true */
+    check("rename:", sp_rename(&tmpfile, &renamed, false).error); /* true for .replace */
 
     /* .copy https://docs.python.org/3/library/pathlib.html#pathlib.Path.copy (recursive for directories) */
     SpPath copied = sp_join_one(&tmpdir, "copy.txt");
     check("copy:", sp_copy(&renamed, &copied, (SpCopyOptions){.follow_symlinks = true}).error);
 
-    /* .move_into https://docs.python.org/3/library/pathlib.html#pathlib.Path.move_into: move with into (copy_into is
-     * copy's .into). move renames, or copies and deletes across filesystems */
+    /* .move_into https://docs.python.org/3/library/pathlib.html#pathlib.Path.move_into: move with into = true
+     * (copy_into is copy's .into). move renames, or copies and deletes across filesystems */
     SpPath moved = sp_move(&copied, &subdir, true);
     printf("  move_into: %s\n", sp_str(&moved));
     tmp = SPF_PATH(moved)->move(&copied, false)->path();
@@ -334,8 +335,8 @@ int main(void) {
         printf("  iterdir: %s\n", sp_str(&entry));
 
     /* .info https://docs.python.org/3/library/pathlib.html#pathlib.Path.info
-     * exists, is_dir, is_file and is_symlink, each of stat and lstat asked at most once; a listed entry's info starts
-     * with what the listing said, as os.scandir's does, so these ask the OS nothing */
+     * exists, is_dir, is_file and is_symlink, calling stat and lstat at most once each; a listed entry's info starts
+     * with what the listing said, as os.scandir's does, so below only a symlink needs a stat */
     SpIterdirIter listing = sp_iterdir_begin(&tmpdir);
     for (SpPath entry; sp_iterdir_next(&listing, &entry);) {
         SpPathInfo info = listing.info;
@@ -347,7 +348,7 @@ int main(void) {
     SP_GLOB_FOREACH(&tmpdir, "*.txt", (SpGlobOptions){0}, match)
         printf("  glob:    %s\n", sp_str(&match));
 
-    /* sp_glob_begin/next/end: the options, and it.error for a bad pattern or a limit */
+    /* sp_glob_begin/next/end take the same options; git.error is set for a bad pattern or a limit */
     SpGlobIter git = sp_glob_begin(&tmpdir, "**/", (SpGlobOptions){.case_sensitive = SP_CASE_SENSITIVE});
     for (SpPath dir; sp_glob_next(&git, &dir);)
         printf("  glob **/: %s\n", sp_str(&dir));
