@@ -2286,10 +2286,10 @@ static void sp_priv_collapse_dots(SpPath *p, size_t anchor, size_t drive) {
     p->buf[j] = '\0';
 }
 
-/* ntpath's _getfinalpathname: GetFinalPathNameByHandle of the path, as "\\?\..." into out; 0, or the Windows error */
+/* ntpath's _getfinalpathname: GetFinalPathNameByHandle as "\\?\..." into out. A failed lookup leaves out alone
+ * so a relative symlink can fall back to its original directory when out is p. */
 static DWORD sp_priv_final_path(const SpPath *p, SpPath *out) {
     SpPrivNative native;
-    *out = sp_priv_error_path(p->flavor, SP_OK);
     if (sp_priv_native(p, &native) != SP_OK)
         return ERROR_INVALID_NAME;
 
@@ -2301,10 +2301,13 @@ static DWORD sp_priv_final_path(const SpPath *p, SpPath *out) {
     DWORD n = GetFinalPathNameByHandleW(h, final, SP_PATH_MAX, 0);
     DWORD e = n == 0 ? GetLastError() : n >= SP_PATH_MAX ? ERROR_FILENAME_EXCED_RANGE : 0;
     CloseHandle(h);
-    if (e == 0 && sp_priv_from_wide(final, n, out->buf, SP_PATH_MAX, &out->len) != SP_OK)
-        e = ERROR_FILENAME_EXCED_RANGE;
+    if (e != 0)
+        return e;
+    *out = sp_priv_error_path(p->flavor, SP_OK);
+    if (sp_priv_from_wide(final, n, out->buf, SP_PATH_MAX, &out->len) != SP_OK)
+        return ERROR_FILENAME_EXCED_RANGE;
     out->anchor = sp_priv_split_anchor(out->buf, out->len, out->flavor, &out->drive);
-    return e;
+    return 0;
 }
 
 /* ntpath._findfirstfile: the name of the path's last part as the directory spells it */
@@ -2323,21 +2326,28 @@ static bool sp_priv_real_name(const SpPath *p, SpPath *name) {
     return sp_priv_from_wide(fd.cFileName, wcslen(fd.cFileName), name->buf, SP_PATH_MAX, &name->len) == SP_OK;
 }
 
+/* ntpath._readlink_deep ignores the same errors reading a link and resolving its directory. */
+static bool sp_priv_readlink_ignores(DWORD e) {
+    static const DWORD stops[] = {1, 2, 3, 5, 21, 32, 50, 67, 87, 4390, 4392, 4393};
+    for (size_t i = 0; i < SP_ARRAY_LEN(stops); i++)
+        if (stops[i] == e)
+            return true;
+    return false;
+}
+
 /* One step of ntpath's _readlink_deep: 1 when path became its link's target (joined to the link's directory when
  * relative), 0 when there is nothing more to follow (an error it expects, or a relative target of anything but a
  * symlink), -1 when reading the link failed otherwise */
 static int sp_priv_readlink_step(SpPath *path) {
     SpPath target = sp_readlink(path);
-    if (target.error == SP_ERR_NOT_LINK)
-        return 0;
-    if (target.error != SP_OK) {
-        static const DWORD stops[] = {1, 2, 3, 5, 21, 32, 50, 67, 87, 4390, 4392, 4393};
-        DWORD e = GetLastError();
-        for (size_t i = 0; i < SP_ARRAY_LEN(stops); i++)
-            if (stops[i] == e)
-                return 0;
+    if (target.error == SP_ERR_TOO_LONG) {
+        sp_priv_set_error(path, target.error);
         return -1;
     }
+    if (target.error == SP_ERR_NOT_LINK)
+        return 0;
+    if (target.error != SP_OK)
+        return sp_priv_readlink_ignores(GetLastError()) ? 0 : -1;
 
     if (sp_is_absolute(&target)) {
         *path = target;
@@ -2346,8 +2356,19 @@ static int sp_priv_readlink_step(SpPath *path) {
     if ((sp_stat(path, false).sp_mode & SP_PRIV_IFMT) != SP_PRIV_IFLNK)
         return 0;
 
-    /* normpath(join(dirname(link), target)) */
+    /* Since 3.15.3, resolve the directory first so ".." in the target walks up from the real directory.
+     * The same abi3 extension can run on any 3.15 release. */
     sp_priv_prefix(path, path, sp_priv_parent_len(path, path->len));
+#ifdef SP_PYTHON
+    if (Py_Version >= 0x030F0300)
+#endif
+    {
+        DWORD e = sp_priv_final_path(path, path);
+        if (e == ERROR_FILENAME_EXCED_RANGE)
+            sp_priv_set_error(path, SP_ERR_TOO_LONG);
+        if (e != 0 && !sp_priv_readlink_ignores(e))
+            return -1;
+    }
     sp_priv_join_len(path, target.buf, target.len);
     sp_priv_collapse_dots(path, path->anchor, path->drive);
     return path->error == SP_OK ? 1 : -1;
@@ -2512,6 +2533,8 @@ SpPath sp_resolve(const SpPath *p, bool strict) {
             if (sp_priv_text_cmp(slow.buf, slow.len, fast.buf, fast.len, true) == 0)
                 break;
         }
+        if (fast.error != SP_OK)
+            return sp_priv_error_path(p->flavor, fast.error);
         if (step == 1) {
             slow = rest;
             while (sp_priv_text_cmp(slow.buf, slow.len, fast.buf, fast.len, true) != 0) {
