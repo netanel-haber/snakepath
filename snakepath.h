@@ -1088,12 +1088,16 @@ static void sp_priv_prefix(SpPath *r, const SpPath *p, size_t len) {
     r->error = p->error;
 }
 
-/* dir / name for a directory entry or literal glob part (a single part), like join: a separator unless dir is
- * empty or ends in one or, on Windows, in a drive's ':' (which no directory name can end in). Too long, dir stays. */
+/* A child name needs a separator unless dir is empty or ends in one or, on Windows, in a drive's ':'. */
+static size_t sp_priv_child_start(const SpPath *dir, char sep) {
+    char last = dir->len > 0 ? dir->buf[dir->len - 1] : '/';
+    return dir->len + (last != '/' && last != sep && !(sep == '\\' && last == ':') ? 1 : 0);
+}
+
+/* Append a directory entry or literal glob part. If it doesn't fit, dir stays as it was. */
 static SpError sp_priv_join_child(SpPath *dir, const char *name, size_t len) {
     char sep = dir->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
-    char last = dir->len > 0 ? dir->buf[dir->len - 1] : '/';
-    size_t at = dir->len + (last != '/' && last != sep && !(sep == '\\' && last == ':') ? 1 : 0);
+    size_t at = sp_priv_child_start(dir, sep);
     if (at + len >= SP_PATH_MAX)
         return SP_ERR_TOO_LONG;
 
@@ -1206,22 +1210,22 @@ static void sp_priv_normalize(SpPath *p) {
     p->len = j;
 }
 
-/* Length of the parent of buf[0..len), given its anchor length: the anchor (or the empty path) is its own parent */
-static size_t sp_priv_parent_len(const char *buf, size_t len, SpFlavor flavor, size_t anchor) {
-    if (len <= anchor)
-        return len;
+/* Start of the last name in a prefix of p. The anchor has no name. */
+static size_t sp_priv_name_start(const SpPath *p, size_t end) {
+    char sep = p->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
+    while (end > p->anchor && p->buf[end - 1] != '/' && p->buf[end - 1] != sep)
+        end--;
+    return end;
+}
 
-    char sep = flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
-    size_t i = len;
-    while (i > anchor && buf[i - 1] != '/' && buf[i - 1] != sep)
-        i--;
-    if (i > anchor)
-        i--;
-
+static size_t sp_priv_parent_len(const SpPath *p, size_t len) {
+    size_t start = sp_priv_name_start(p, len);
+    if (start <= p->anchor)
+        return start;
     /* The "." protecting a drive-like part ('.\c:') is not a parent of its own: the parent is the empty path */
-    if (anchor == 0 && i == 1 && buf[0] == '.')
+    if (p->anchor == 0 && start == 2 && p->buf[0] == '.')
         return 0;
-    return i <= anchor ? anchor : i;
+    return start - 1;
 }
 
 SpPath sp_path_from_n(const char *s, size_t len, SpFlavor flavor) {
@@ -1273,13 +1277,7 @@ SpTerm sp_anchor(const SpPath *p) { return sp_priv_term(p->buf, p->anchor, p->er
 
 /* The name of p as a view into its buffer */
 static SpStr sp_priv_name_sv(const SpPath *p) {
-    if (p->anchor >= p->len)
-        return SP_PRIV_STR(p->buf + p->len, 0);
-
-    char sep = p->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
-    size_t i = p->len;
-    while (i > p->anchor && p->buf[i - 1] != '/' && p->buf[i - 1] != sep)
-        i--;
+    size_t i = sp_priv_name_start(p, p->len);
     return SP_PRIV_STR(p->buf + i, p->len - i);
 }
 
@@ -1342,7 +1340,7 @@ SpPath sp_parent(const SpPath *p) {
 
     SP_ASSERT_PATH_INVARIANT(p);
     SpPath r;
-    sp_priv_prefix(&r, p, sp_priv_parent_len(p->buf, p->len, p->flavor, p->anchor));
+    sp_priv_prefix(&r, p, sp_priv_parent_len(p, p->len));
     return r;
 }
 
@@ -1394,7 +1392,7 @@ SpParentsIter sp_parents_begin(const SpPath *p) {
 /* Each parent is a prefix of the path; the anchor (or the empty path) is its own parent, which ends the walk */
 bool sp_parents_next(SpParentsIter *it, SpPath *out) {
     const SpPath *p = it->path;
-    size_t next = sp_priv_parent_len(p->buf, it->current_len, p->flavor, p->anchor);
+    size_t next = sp_priv_parent_len(p, it->current_len);
     if (next == it->current_len)
         return false;
 
@@ -1498,7 +1496,7 @@ static SpPath sp_priv_with_name_parts(const SpPath *p, SpStr head, SpStr tail) {
         return sp_priv_error_path(p->flavor, SP_ERR_INVALID_ARG);
 
     SpPath r;
-    sp_priv_prefix(&r, p, sp_priv_parent_len(p->buf, p->len, p->flavor, p->anchor));
+    sp_priv_prefix(&r, p, sp_priv_parent_len(p, p->len));
     if (r.len == 0 && sp_priv_drive_len(name, len, p->flavor) > 0)
         r.buf[r.len++] = '.'; /* keep "c:" from parsing as a drive */
 
@@ -1576,7 +1574,7 @@ static size_t sp_priv_relative_len(const SpPath *p, const SpPath *other) {
         if (sp_priv_text_cmp(p->buf, len, other->buf, other->len, p->flavor == SP_FLAVOR_WINDOWS) == 0)
             return len;
 
-        size_t parent = sp_priv_parent_len(p->buf, len, p->flavor, p->anchor);
+        size_t parent = sp_priv_parent_len(p, len);
         if (parent == len)
             return SP_PRIV_CAST(size_t, -1);
         len = parent;
@@ -1602,7 +1600,7 @@ SpPath sp_relative_to(const SpPath *p, const SpPath *other, bool walk_up) {
 
     while ((skip = sp_priv_relative_len(p, &base)) == SP_PRIV_CAST(size_t, -1)) {
         SpStr name = sp_priv_name_sv(&base);
-        size_t parent = sp_priv_parent_len(base.buf, base.len, base.flavor, base.anchor);
+        size_t parent = sp_priv_parent_len(&base, base.len);
         if (!walk_up || parent == base.len || (name.len == 2 && memcmp(name.data, "..", 2) == 0)) {
             sp_priv_set_error(&r, SP_ERR_NOT_RELATIVE);
             return r;
@@ -1714,21 +1712,6 @@ static int sp_priv_hex_digit(char c) {
     return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
-/* Append s[0..len) to buf (of SP_PATH_MAX), decoding %XX escapes (urllib.parse.unquote); when it doesn't fit, *n
- * becomes SP_PATH_MAX, which no path can be */
-static void sp_priv_unquote_append(char *buf, size_t *n, const char *s, size_t len) {
-    size_t i = 0;
-    for (; i < len && *n + 1 < SP_PATH_MAX; i++) {
-        int hi = i + 2 < len && s[i] == '%' ? sp_priv_hex_digit(s[i + 1]) : -1;
-        int lo = hi >= 0 ? sp_priv_hex_digit(s[i + 2]) : -1;
-        buf[(*n)++] = lo >= 0 ? SP_PRIV_CAST(char, hi * 16 + lo) : s[i];
-        if (lo >= 0)
-            i += 2;
-    }
-    if (i < len)
-        *n = SP_PATH_MAX;
-}
-
 /* urllib.request.url2pathname(uri, require_scheme=True), which must give an absolute path */
 SpPath sp_from_uri(const char *uri, SpFlavor flavor) {
     flavor = sp_priv_flavor(flavor);
@@ -1748,16 +1731,15 @@ SpPath sp_from_uri(const char *uri, SpFlavor flavor) {
 
     bool local = sp_priv_is_local_authority(auth, alen);
     size_t pipe = 0; /* where a drive letter's pipe goes, when the URL has one */
-    char buf[SP_PATH_MAX];
-    size_t n = 0;
     if (flavor != SP_FLAVOR_WINDOWS) {
         if (!local)
             return r;
     } else if (sp_priv_drive_len(auth, alen, flavor) > 0) { /* file://c:/file.txt */
-        sp_priv_unquote_append(buf, &n, auth, alen);
+        path = auth;
+        plen += alen;
     } else if (!local) { /* file://server/share/file.txt */
-        sp_priv_unquote_append(buf, &n, "//", 2);
-        sp_priv_unquote_append(buf, &n, auth, alen);
+        path = uri + 5;
+        plen += 2 + alen;
     } else if (plen >= 3 && memcmp(path, "///", 3) == 0) { /* file://///server/share/file.txt */
         path++;
         plen--;
@@ -1775,10 +1757,23 @@ SpPath sp_from_uri(const char *uri, SpFlavor flavor) {
         pipe = plen > pipe && path[pipe] == '|' ? pipe : 0; /* older URLs use a pipe after the drive letter */
     }
 
-    sp_priv_unquote_append(buf, &n, path, plen);
+    /* The drive or UNC host, when kept, is part of the same slice. Decode %XX directly into the path. */
+    r.error = SP_OK;
+    for (size_t i = 0; i < plen; i++) {
+        if (r.len + 1 >= SP_PATH_MAX) {
+            sp_priv_set_error(&r, SP_ERR_TOO_LONG);
+            return r;
+        }
+        int hi = path[i] == '%' && i + 2 < plen ? sp_priv_hex_digit(path[i + 1]) : -1;
+        int lo = hi >= 0 ? sp_priv_hex_digit(path[i + 2]) : -1;
+        r.buf[r.len++] = lo >= 0 ? SP_PRIV_CAST(char, hi * 16 + lo) : path[i];
+        if (lo >= 0)
+            i += 2;
+    }
     if (pipe > 0)
-        buf[pipe] = ':';
-    r = sp_path_from_n(buf, n, flavor);
+        r.buf[pipe] = ':';
+    r.buf[r.len] = '\0';
+    sp_priv_normalize(&r);
     if (r.error == SP_OK && !sp_is_absolute(&r))
         sp_priv_set_error(&r, SP_ERR_NOT_ABSOLUTE);
     return r;
@@ -1977,8 +1972,23 @@ static bool sp_priv_match_path(const char *pat, size_t plen, const char *s, size
     return si == slen;
 }
 
-/* full_match: the whole path against the pattern. match: the path's last parts against the pattern's parts, which must
- * be all of its parts for an anchored pattern (CPython's) */
+/* Read parts from the end. Count the anchor as one part and skip the protective dot in ".\c:". */
+static bool sp_priv_parts_prev(SpPartsIter *it, SpStr *out) {
+    const SpPath *p = it->path;
+    char sep = p->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
+    size_t first = it->pos > it->anchor ? it->pos : it->anchor;
+    while (it->end > first && (p->buf[it->end - 1] == '/' || p->buf[it->end - 1] == sep))
+        it->end--;
+    if (it->end == it->pos)
+        return false;
+
+    size_t start = it->end == it->anchor ? 0 : sp_priv_name_start(p, it->end);
+    *out = SP_PRIV_STR(p->buf + start, it->end - start);
+    it->end = start;
+    return true;
+}
+
+/* full_match compares the whole path. match compares parts from the right, using every part for an anchored pattern. */
 bool sp_match(const SpPath *p, const char *pattern, SpMatchOptions options) {
     SP_ASSERT_PATH_INVARIANT(p);
     SpPath pat; /* made in place: gcc copies a returned path out of its local */
@@ -1993,38 +2003,13 @@ bool sp_match(const SpPath *p, const char *pattern, SpMatchOptions options) {
 
     SpPartsIter path = sp_parts_begin(p);
     SpPartsIter pattern_parts = sp_parts_begin(&pat);
+    assert(pat.len > 0 && "empty pattern");
     SpStr pp, sp;
-    size_t count = 0;
-    for (SpPartsIter it = pattern_parts; sp_parts_next(&it, &pp);)
-        count++;
-    assert(count > 0 && "empty pattern");
-
-    /* The pattern matches the path's last parts: find where they start, back from the end to the parts past the anchor
-     * (the anchor is the part before those). Runs of separators count as one, like the parts iterator's */
-    char sep = p->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
-    size_t first = path.pos > path.anchor ? path.pos : path.anchor;
-    size_t start = p->len;
-    size_t found = 0;
-    for (;;) {
-        while (start > first && (p->buf[start - 1] == '/' || p->buf[start - 1] == sep))
-            start--;
-        if (start == first || found == count)
-            break;
-        while (start > first && p->buf[start - 1] != '/' && p->buf[start - 1] != sep)
-            start--;
-        found++;
-    }
-    bool shorter = found < count && (path.anchor == 0 || found + 1 < count);
-    bool longer = found == count && (start > first || path.anchor > 0);
-    if (shorter || (longer && pattern_parts.anchor > 0))
-        return false;
-    if (found == count)
-        path.pos = start;
-
-    while (sp_parts_next(&pattern_parts, &pp) && sp_parts_next(&path, &sp))
-        if (!sp_priv_match_path(pp.data, pp.len, sp.data, sp.len, ci, false, p->flavor))
+    while (sp_priv_parts_prev(&pattern_parts, &pp))
+        if (!sp_priv_parts_prev(&path, &sp) ||
+            !sp_priv_match_path(pp.data, pp.len, sp.data, sp.len, ci, false, p->flavor))
             return false;
-    return true;
+    return pat.anchor == 0 || !sp_priv_parts_prev(&path, &sp);
 }
 
 SpStatResult sp_stat(const SpPath *p, bool follow_symlinks) {
@@ -2362,7 +2347,7 @@ static int sp_priv_readlink_step(SpPath *path) {
         return 0;
 
     /* normpath(join(dirname(link), target)) */
-    sp_priv_prefix(path, path, sp_priv_parent_len(path->buf, path->len, path->flavor, path->anchor));
+    sp_priv_prefix(path, path, sp_priv_parent_len(path, path->len));
     sp_priv_join_len(path, target.buf, target.len);
     sp_priv_collapse_dots(path, path->anchor, path->drive);
     return path->error == SP_OK ? 1 : -1;
@@ -2414,7 +2399,7 @@ static void sp_priv_realpath(SpPath *path, const char *text, size_t len, bool st
         if (n == 1 && name[0] == '.')
             continue;
         if (n == 2 && name[0] == '.' && name[1] == '.') {
-            path->len = sp_priv_parent_len(path->buf, path->len, path->flavor, path->anchor);
+            path->len = sp_priv_parent_len(path, path->len);
             path->buf[path->len] = '\0';
             continue;
         }
@@ -2561,7 +2546,7 @@ SpPath sp_resolve(const SpPath *p, bool strict) {
         sp_priv_path_raw(&joined, name.data, name.len, p->flavor);
         sp_priv_append(&joined, tail.buf, tail.len, tail.len > 0);
         tail = joined;
-        rest.len = sp_priv_parent_len(rest.buf, rest.len, rest.flavor, rest.anchor);
+        rest.len = sp_priv_parent_len(&rest, rest.len);
         rest.buf[rest.len] = '\0';
         if (tail.error != SP_OK)
             return sp_priv_error_path(p->flavor, tail.error);
@@ -2791,97 +2776,69 @@ static SpError sp_priv_open(const SpPath *p, bool write, SpPrivFile *f) {
 #endif
 }
 
-/* Reads until buf is full or the file ends, into *got; false on failure (with the OS's error left for
- * sp_priv_last_error) */
-static bool sp_priv_read(SpPrivFile f, char *buf, size_t size, size_t *got) {
-    *got = 0;
-    while (*got < size) {
-        size_t chunk = size - *got < 0x40000000 ? size - *got : 0x40000000;
-#ifdef SP_WINDOWS
-        DWORD n;
-        if (!ReadFile(f, buf + *got, SP_PRIV_CAST(DWORD, chunk), &n, NULL))
-            return false;
-#else
-        ssize_t n = read(f, buf + *got, chunk);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0)
-            return false;
-#endif
-        if (n == 0)
-            break;
-        *got += SP_PRIV_CAST(size_t, n);
-    }
-    return true;
-}
-
-/* Writes all of data, counting into *wrote; false on failure (with the OS's error left for sp_priv_last_error) */
-static bool sp_priv_write(SpPrivFile f, const char *data, size_t size, size_t *wrote) {
-    *wrote = 0;
-    while (*wrote < size) {
-        size_t chunk = size - *wrote < 0x40000000 ? size - *wrote : 0x40000000;
-#ifdef SP_WINDOWS
-        DWORD n;
-        if (!WriteFile(f, data + *wrote, SP_PRIV_CAST(DWORD, chunk), &n, NULL))
-            return false;
-#else
-        ssize_t n = write(f, data + *wrote, chunk);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0)
-            return false;
-#endif
-        *wrote += SP_PRIV_CAST(size_t, n);
-    }
-    return true;
-}
-
-static SpError sp_priv_close(SpPrivFile f) {
-#ifdef SP_WINDOWS
-    return CloseHandle(f) ? SP_OK : sp_priv_last_error();
-#else
-    return close(f) == 0 ? SP_OK : sp_priv_last_error();
-#endif
-}
-
-static SpIOResult sp_priv_io_result(size_t bytes, SpError error) {
+/* Read into dst or write from src until size bytes, EOF or an error. Keep the byte count on failure. */
+static SpIOResult sp_priv_transfer(SpPrivFile f, char *dst, const char *src, size_t size) {
     SpIOResult r = SP_PRIV_ZERO;
-    r.bytes = bytes;
-    r.error = error;
+    while (r.bytes < size) {
+        size_t chunk = size - r.bytes < 0x40000000 ? size - r.bytes : 0x40000000;
+#ifdef SP_WINDOWS
+        DWORD n;
+        bool ok = (src ? WriteFile(f, src + r.bytes, SP_PRIV_CAST(DWORD, chunk), &n, NULL)
+                       : ReadFile(f, dst + r.bytes, SP_PRIV_CAST(DWORD, chunk), &n, NULL)) != 0;
+#else
+        ssize_t n = src ? write(f, src + r.bytes, chunk) : read(f, dst + r.bytes, chunk);
+        if (n < 0 && errno == EINTR)
+            continue;
+        bool ok = n >= 0;
+#endif
+        if (!ok) {
+            r.error = sp_priv_last_error();
+            break;
+        }
+        if (!src && n == 0)
+            break;
+        r.bytes += SP_PRIV_CAST(size_t, n);
+    }
     return r;
+}
+
+/* A close error matters only if the transfer succeeded. */
+static SpError sp_priv_close(SpPrivFile f, SpError error) {
+#ifdef SP_WINDOWS
+    bool ok = CloseHandle(f) != 0;
+#else
+    bool ok = close(f) == 0;
+#endif
+    return ok || error != SP_OK ? error : sp_priv_last_error();
 }
 
 SpIOResult sp_read_file(const SpPath *p, char *buf, size_t buf_size) {
     SpPrivFile f;
-    SpError err = sp_priv_open(p, false, &f);
-    if (err != SP_OK)
-        return sp_priv_io_result(0, err);
+    SpIOResult r = {0, sp_priv_open(p, false, &f)};
+    if (r.error != SP_OK)
+        return r;
 
-    /* A byte past the buffer means the file doesn't fit */
-    size_t got;
-    char more;
-    size_t extra = 0;
-    bool ok = sp_priv_read(f, buf, buf_size, &got) && (got < buf_size || sp_priv_read(f, &more, 1, &extra));
-    err = !ok ? sp_priv_last_error() : extra > 0 ? SP_ERR_TOO_LONG : SP_OK;
-    SpError closed = sp_priv_close(f);
-    err = err != SP_OK ? err : closed;
-
-    /* Too long: the file's size, for a buffer that fits */
-    if (err == SP_ERR_TOO_LONG)
-        got = SP_PRIV_CAST(size_t, sp_stat(p, true).sp_size);
-    return sp_priv_io_result(got, err);
+    r = sp_priv_transfer(f, buf, SP_PRIV_NULL, buf_size);
+    if (r.error == SP_OK && r.bytes == buf_size) {
+        /* A byte past the buffer means the file doesn't fit */
+        char more;
+        SpIOResult extra = sp_priv_transfer(f, &more, SP_PRIV_NULL, 1);
+        r.error = extra.bytes ? SP_ERR_TOO_LONG : extra.error;
+    }
+    r.error = sp_priv_close(f, r.error);
+    if (r.error == SP_ERR_TOO_LONG)
+        r.bytes = SP_PRIV_CAST(size_t, sp_stat(p, true).sp_size);
+    return r;
 }
 
 SpIOResult sp_write_file(const SpPath *p, const char *data, size_t data_len) {
     SpPrivFile f;
-    SpError err = sp_priv_open(p, true, &f);
-    if (err != SP_OK)
-        return sp_priv_io_result(0, err);
-
-    size_t wrote;
-    err = sp_priv_write(f, data, data_len, &wrote) ? SP_OK : sp_priv_last_error();
-    SpError closed = sp_priv_close(f);
-    return sp_priv_io_result(wrote, err != SP_OK ? err : closed);
+    SpIOResult r = {0, sp_priv_open(p, true, &f)};
+    if (r.error == SP_OK) {
+        r = sp_priv_transfer(f, SP_PRIV_NULL, data, data_len);
+        r.error = sp_priv_close(f, r.error);
+    }
+    return r;
 }
 
 const char *sp_error_str(SpError error) {
@@ -2912,11 +2869,6 @@ typedef struct {
     bool nofollow;
 } SpPrivDirAt;
 
-/* The next entry of dir other than "." and "..", opening the listing on the first call: out gets dir / name (as
- * sp_priv_join_child builds it), info what the listing says of its type (as os.scandir's DirEntry: the link itself,
- * and following it only when it isn't a symlink), and the name length is returned. At the end it returns 0, and out is
- * an empty path whose error says why: SP_OK when the listing is complete, or what failed (SP_ERR_TOO_LONG for an entry
- * too long to join, which ends the listing). */
 #ifndef SP_WINDOWS
 /* dir for the *at functions: the descriptor of through's handle and the rest of dir's text, or else the working
  * directory and all of it */
@@ -2932,35 +2884,30 @@ static int sp_priv_at(const SpPrivDirAt *through, const SpPath *dir, const char 
 }
 #endif
 
+/* The next entry other than "." and "..", opening the listing on the first call. Return the name length, put
+ * dir / name in out and the listed type in info. At the end return 0 and an empty path with SP_OK or the error
+ * that ended the listing (including SP_ERR_TOO_LONG for a name that didn't fit). */
 static size_t sp_priv_readdir_next(void **handle, const SpPrivDirAt *through, const SpPath *dir, SpPath *out,
                                    SpPathInfo *info) {
-    char sep = dir->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
-    char last = dir->len > 0 ? dir->buf[dir->len - 1] : '/';
-    size_t at = dir->len + (last != '/' && last != sep && !(sep == '\\' && last == ':') ? 1 : 0);
     SpError end = SP_OK;
-    SpPrivNative native;
-
-    /* dir's text once, not its whole buffer per entry */
-    out->len = dir->len;
-    out->anchor = dir->anchor;
-    out->drive = dir->drive;
-    out->flavor = dir->flavor;
-    out->error = SP_OK;
-    memcpy(out->buf, dir->buf, dir->len);
-    out->buf[dir->len] = sep;
+    sp_priv_prefix(out, dir, dir->len);
 #ifdef SP_WINDOWS
     (void)through;
+    WIN32_FIND_DATAW fd;
 #endif
+
     for (;;) {
-#ifdef SP_WINDOWS
-        WIN32_FIND_DATAW fd;
         if (!*handle) {
+            SpPrivNative native;
             end = sp_priv_native(dir, &native);
-            size_t wlen = end == SP_OK ? wcslen(native.path) : 0;
-            if (end == SP_OK && wlen + 2 >= SP_PATH_MAX)
-                end = SP_ERR_TOO_LONG;
             if (end != SP_OK)
                 break;
+#ifdef SP_WINDOWS
+            size_t wlen = wcslen(native.path);
+            if (wlen + 2 >= SP_PATH_MAX) {
+                end = SP_ERR_TOO_LONG;
+                break;
+            }
             native.buf[wlen] = L'\\';
             native.buf[wlen + 1] = L'*';
             native.buf[wlen + 2] = L'\0';
@@ -2974,27 +2921,8 @@ static size_t sp_priv_readdir_next(void **handle, const SpPrivDirAt *through, co
                 end = GetLastError() == ERROR_FILE_NOT_FOUND ? SP_OK : sp_priv_last_error();
                 break;
             }
-        } else if (!FindNextFileW(*handle, &fd)) {
-            end = GetLastError() == ERROR_NO_MORE_FILES ? SP_OK : sp_priv_last_error();
-            break;
-        }
-        const wchar_t *wide = fd.cFileName;
-        if (wide[0] == L'.' && (wide[1] == L'\0' || (wide[1] == L'.' && wide[2] == L'\0')))
-            continue;
-
-        size_t n;
-        end = sp_priv_from_wide(wide, wcslen(wide), out->buf + at, SP_PATH_MAX - at, &n);
-        if (end != SP_OK)
-            break;
-
-        /* Only a symlink is S_IFLNK, as in sp_stat; a junction is the directory it is */
-        bool symlink = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK;
-        unsigned int mode = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? SP_PRIV_IFDIR : SP_PRIV_IFREG;
-        mode = symlink ? SP_PRIV_IFLNK : mode;
 #else
-        if (!*handle) {
-            end = sp_priv_native(dir, &native);
-            if (end == SP_OK && through && (through->handle || through->nofollow)) {
+            if (through && (through->handle || through->nofollow)) {
                 const char *rest;
                 int base = sp_priv_at(through, dir, &rest);
                 int fd = openat(base, rest, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (through->nofollow ? O_NOFOLLOW : 0));
@@ -3003,14 +2931,38 @@ static size_t sp_priv_readdir_next(void **handle, const SpPrivDirAt *through, co
                     end = sp_priv_last_error();
                     close(fd);
                 }
-            } else if (end == SP_OK) {
+            } else {
                 *handle = opendir(native.path);
             }
             if (end == SP_OK && !*handle)
                 end = sp_priv_last_error();
             if (end != SP_OK)
                 break;
+#endif
         }
+#ifdef SP_WINDOWS
+        else if (!FindNextFileW(*handle, &fd)) {
+            end = GetLastError() == ERROR_NO_MORE_FILES ? SP_OK : sp_priv_last_error();
+            break;
+        }
+        const wchar_t *wide = fd.cFileName;
+        if (wide[0] == L'.' && (wide[1] == L'\0' || (wide[1] == L'.' && wide[2] == L'\0')))
+            continue;
+
+        char sep = dir->flavor == SP_FLAVOR_WINDOWS ? '\\' : '/';
+        size_t at = sp_priv_child_start(dir, sep);
+        out->buf[dir->len] = sep;
+        size_t n;
+        end = sp_priv_from_wide(wide, wcslen(wide), out->buf + at, SP_PATH_MAX - at, &n);
+        if (end != SP_OK)
+            break;
+        out->len = at + n;
+
+        /* Only a symlink is S_IFLNK, as in sp_stat; a junction is the directory it is */
+        bool symlink = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK;
+        unsigned int mode = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? SP_PRIV_IFDIR : SP_PRIV_IFREG;
+        mode = symlink ? SP_PRIV_IFLNK : mode;
+#else
         errno = 0;
         struct dirent *de = readdir(SP_PRIV_CAST(DIR *, *handle));
         if (!de) {
@@ -3022,11 +2974,9 @@ static size_t sp_priv_readdir_next(void **handle, const SpPrivDirAt *through, co
         size_t n = strlen(name);
         if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')))
             continue;
-        if (at + n >= SP_PATH_MAX) {
-            end = SP_ERR_TOO_LONG;
+        end = sp_priv_join_child(out, name, n);
+        if (end != SP_OK)
             break;
-        }
-        memcpy(out->buf + at, name, n + 1);
 
         /* d_type is the file type bits shifted down (BSD's DTTOIF); DT_UNKNOWN, 0, leaves it to stat */
 #if defined(_DIRENT_HAVE_D_TYPE) || defined(DT_UNKNOWN)
@@ -3035,7 +2985,6 @@ static size_t sp_priv_readdir_next(void **handle, const SpPrivDirAt *through, co
         unsigned int mode = 0;
 #endif
 #endif
-        out->len = at + n;
         info->priv_.lstat = mode != 0 ? 2 | mode : 0;
         info->priv_.stat = mode != SP_PRIV_IFLNK ? info->priv_.lstat : 0;
         return n;
@@ -3159,13 +3108,14 @@ static SpError sp_priv_copy_stream(SpPrivFile in, SpPrivFile out) {
 #endif
 
     char buf[8192];
-    size_t got;
-    size_t wrote;
-    do {
-        if (!sp_priv_read(in, buf, sizeof(buf), &got) || !sp_priv_write(out, buf, got, &wrote))
-            return sp_priv_last_error();
-    } while (got == sizeof(buf));
-    return SP_OK;
+    for (;;) {
+        SpIOResult read_result = sp_priv_transfer(in, buf, SP_PRIV_NULL, sizeof(buf));
+        if (read_result.error != SP_OK)
+            return read_result.error;
+        SpIOResult written = sp_priv_transfer(out, SP_PRIV_NULL, buf, read_result.bytes);
+        if (written.error != SP_OK || read_result.bytes < sizeof(buf))
+            return written.error;
+    }
 }
 #endif
 
@@ -3191,21 +3141,17 @@ static SpError sp_priv_copy_tree(const SpPath *src, const SpPrivDirAt *at, SpPat
             err = sp_priv_link_to_impl(dst, &target, true, target_is_dir);
     } else if (type == SP_PRIV_IFDIR) {
         /* Children are listed before dst is created, so an unreadable src leaves no dst behind */
-        void *handle = SP_PRIV_NULL;
+        SpPrivDirAt parent = {SP_PRIV_NULL, src->len, !follow_symlinks};
         SpPath child;
         SpPathInfo listed; /* unused: each child is stat()ed as a source */
         SpMkdirOptions plain = SP_PRIV_ZERO;
-        size_t n = sp_priv_readdir_next(&handle, at, src, &child, &listed);
-        err = n == 0 ? child.error : SP_OK;
+        size_t n = sp_priv_readdir_next(&parent.handle, at, src, &child, &listed);
+        err = child.error;
         if (err == SP_OK)
             err = sp_mkdir(dst, SP_MODE_DIR, plain);
 
-        SpPrivDirAt parent;
-        parent.len = src->len;
-        parent.nofollow = !follow_symlinks;
         for (size_t len = dst->len; err == SP_OK && n > 0;
-             n = sp_priv_readdir_next(&handle, at, src, &child, &listed)) {
-            parent.handle = handle;
+             n = sp_priv_readdir_next(&parent.handle, at, src, &child, &listed)) {
             err = sp_priv_join_child(dst, child.buf + child.len - n, n);
             if (err == SP_OK)
                 err = sp_priv_copy_tree(&child, &parent, dst, follow_symlinks, preserve_metadata);
@@ -3214,7 +3160,7 @@ static SpError sp_priv_copy_tree(const SpPath *src, const SpPrivDirAt *at, SpPat
         }
         if (err == SP_OK)
             err = child.error; /* why the listing ended */
-        sp_priv_readdir_close(&handle);
+        sp_priv_readdir_close(&parent.handle);
     } else {
         SpStatResult to_st = sp_stat(dst, true);
         if (st.error == SP_OK && to_st.error == SP_OK && st.sp_dev == to_st.sp_dev && st.sp_ino == to_st.sp_ino)
@@ -3235,11 +3181,9 @@ static SpError sp_priv_copy_tree(const SpPath *src, const SpPrivDirAt *at, SpPat
         err = sp_priv_open(dst, true, &out);
         if (err == SP_OK) {
             err = sp_priv_copy_stream(in, out);
-            SpError closed = sp_priv_close(out);
-            err = err != SP_OK ? err : closed;
+            err = sp_priv_close(out, err);
         }
-        SpError closed = sp_priv_close(in);
-        err = err != SP_OK ? err : closed;
+        err = sp_priv_close(in, err);
 #endif
     }
 
@@ -3250,9 +3194,9 @@ static SpError sp_priv_copy_tree(const SpPath *src, const SpPrivDirAt *at, SpPat
 
 /* The target of a copy or move: target itself, or with into, target / p's name (which p must have) */
 static SpPath sp_priv_destination(const SpPath *p, const SpPath *target, bool into) {
-    SpStr name = sp_priv_name_sv(p);
     if (p->error != SP_OK || target->error != SP_OK || !into)
         return p->error != SP_OK ? sp_priv_error_path(target->flavor, p->error) : *target;
+    SpStr name = sp_priv_name_sv(p);
     if (name.len == 0)
         return sp_priv_error_path(target->flavor, SP_ERR_NO_NAME);
 
@@ -3264,14 +3208,15 @@ static SpPath sp_priv_destination(const SpPath *p, const SpPath *target, bool in
 
 SpPath sp_copy(const SpPath *p, const SpPath *target, SpCopyOptions options) {
     SpPath dst = sp_priv_destination(p, target, options.into);
-    SpError err = dst.error;
-    if (err == SP_OK && sp_priv_relative_len(&dst, p) != SP_PRIV_CAST(size_t, -1))
-        err = SP_ERR_SAME_FILE;
+    if (dst.error != SP_OK)
+        return dst;
 
-    SpPath tree = dst; /* extended in place for children as they are copied */
-    if (err == SP_OK)
-        err = sp_priv_copy_tree(p, SP_PRIV_NULL, &tree, options.follow_symlinks, options.preserve_metadata);
-    return err == SP_OK ? dst : sp_priv_error_path(target->flavor, err);
+    SpError err = sp_priv_relative_len(&dst, p) != SP_PRIV_CAST(size_t, -1)
+                      ? SP_ERR_SAME_FILE
+                      : sp_priv_copy_tree(p, SP_PRIV_NULL, &dst, options.follow_symlinks, options.preserve_metadata);
+    if (err != SP_OK)
+        sp_priv_set_error(&dst, err);
+    return dst;
 }
 
 /* shutil.rmtree, safe from links swapped in while it runs (CVE-2022-21658), as Rust's remove_dir_all makes it: on POSIX
@@ -3317,40 +3262,36 @@ static SpError sp_priv_rmtree(const SpPath *p, const SpPrivDirAt *through, bool 
     SpError err = SP_OK;
 #endif
 
-    void *listing = SP_PRIV_NULL;
     SpPath child;
     SpPathInfo info;
     SpPrivDirAt here = {SP_PRIV_NULL, p->len, true};
-    child.error = SP_OK;
-    for (int pass = 0; err == SP_OK; pass++) {
-        bool removed = false;
-        size_t n = sp_priv_readdir_next(&listing, through, p, &child, &info);
+    for (int pass = 0;; pass++) {
+        size_t n = sp_priv_readdir_next(&here.handle, through, p, &child, &info);
+        bool had_entries = n > 0;
 #ifndef SP_WINDOWS
-        if (listing && (fstat(dirfd(SP_PRIV_CAST(DIR *, listing)), &opened) != 0 || opened.st_dev != seen.st_dev ||
-                        opened.st_ino != seen.st_ino))
+        int fd = here.handle ? dirfd(SP_PRIV_CAST(DIR *, here.handle)) : -1;
+        if (here.handle && (fstat(fd, &opened) != 0 || opened.st_dev != seen.st_dev || opened.st_ino != seen.st_ino))
             err = SP_ERR_IO; /* CPython's "Cannot call rmtree on a symbolic link" */
 #endif
-        for (; err == SP_OK && n > 0; n = sp_priv_readdir_next(&listing, through, p, &child, &info)) {
-            here.handle = listing;
-            removed = true;
+        for (; err == SP_OK && n > 0; n = sp_priv_readdir_next(&here.handle, through, p, &child, &info)) {
             if (sp_info(&child, &info, SP_DIR, false))
                 err = sp_priv_rmtree(&child, &here, false);
 #ifdef SP_WINDOWS
             else if ((err = sp_priv_remove_impl(&child, false)) == SP_ERR_NOT_FOUND)
                 err = SP_OK;
 #else
-            else if (unlinkat(dirfd(SP_PRIV_CAST(DIR *, listing)), child.buf + child.len - n, 0) != 0 &&
-                     errno != ENOENT)
+            else if (unlinkat(fd, child.buf + child.len - n, 0) != 0 && errno != ENOENT)
                 err = sp_priv_last_error();
 #endif
         }
-        sp_priv_readdir_close(&listing);
-        err = err != SP_OK ? err : child.error == SP_ERR_NOT_FOUND && !top ? SP_OK : child.error;
+        sp_priv_readdir_close(&here.handle);
+        if (err == SP_OK && (top || child.error != SP_ERR_NOT_FOUND))
+            err = child.error;
 #ifdef SP_WINDOWS
         FILE_DISPOSITION_INFO gone = {TRUE};
         if (err == SP_OK && !SetFileInformationByHandle(h, FileDispositionInfo, &gone, sizeof(gone)))
             err = sp_priv_last_error();
-        if (err != SP_ERR_NOT_EMPTY || pass > 0 || !removed)
+        if (err != SP_ERR_NOT_EMPTY || pass > 0 || !had_entries)
             break;
         err = SP_OK;
     }
@@ -3358,7 +3299,7 @@ static SpError sp_priv_rmtree(const SpPath *p, const SpPrivDirAt *through, bool 
 #else
         if (err != SP_OK || unlinkat(at, rest, AT_REMOVEDIR) == 0)
             break;
-        if (pass > 0 || !removed || (errno != ENOTEMPTY && errno != EEXIST)) {
+        if (pass > 0 || !had_entries || (errno != ENOTEMPTY && errno != EEXIST)) {
             err = errno == ENOENT && !top ? SP_OK : sp_priv_last_error();
             break;
         }
@@ -3367,18 +3308,16 @@ static SpError sp_priv_rmtree(const SpPath *p, const SpPrivDirAt *through, bool 
     return err;
 }
 
-/* CPython's Path._delete: symlinks and junctions are unlinked, directories removed with shutil.rmtree. info is p's */
-static SpError sp_priv_delete(const SpPath *p, SpPathInfo *info) {
-    if (sp_info(p, info, SP_SYMLINK, false) || !sp_info(p, info, SP_DIR, true))
-        return sp_priv_remove_impl(p, false);
-
-    SpPrivDirAt top = {SP_PRIV_NULL, 0, true};
-    return sp_priv_rmtree(p, &top, true);
-}
-
+/* Like Path._delete, recursive removal unlinks symlinks and junctions and removes directories with shutil.rmtree. */
 SpError sp_remove(const SpPath *p, SpRemoveOptions options) {
     SpPathInfo info = SP_PRIV_ZERO;
-    SpError err = options.recursive ? sp_priv_delete(p, &info) : sp_priv_remove_impl(p, options.dir);
+    SpError err;
+    if (options.recursive && !sp_info(p, &info, SP_SYMLINK, false) && sp_info(p, &info, SP_DIR, true)) {
+        SpPrivDirAt top = {SP_PRIV_NULL, 0, true};
+        err = sp_priv_rmtree(p, &top, true);
+    } else {
+        err = sp_priv_remove_impl(p, !options.recursive && options.dir);
+    }
     return err == SP_ERR_NOT_FOUND && options.missing_ok ? SP_OK : err;
 }
 
@@ -3415,13 +3354,12 @@ SpPath sp_move(const SpPath *p, const SpPath *target, bool into) {
 
     /* Across filesystems: copy, keeping symlinks and metadata, then delete */
     if (err == SP_ERR_CROSS_DEVICE) {
-        SpPath tree = dst;
         err = sp_priv_relative_len(&dst, p) != SP_PRIV_CAST(size_t, -1)
                   ? SP_ERR_SAME_FILE
-                  : sp_priv_copy_tree(p, SP_PRIV_NULL, &tree, false, true);
-        SpPathInfo info = SP_PRIV_ZERO;
+                  : sp_priv_copy_tree(p, SP_PRIV_NULL, &dst, false, true);
+        SpRemoveOptions tree = {false, false, true};
         if (err == SP_OK)
-            err = sp_priv_delete(p, &info);
+            err = sp_remove(p, tree);
     }
     if (err != SP_OK)
         sp_priv_set_error(&dst, err);
